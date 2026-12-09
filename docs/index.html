@@ -781,6 +781,7 @@ function calEvents() {
     if (v.next && v.next.date) ev.push({d: v.next.date, t: "me", label: `${j.company || "?"} — ${v.next.label || "à faire"}`, url: j.url, pre: "Candidature"});
   }
   for (const c of NET.contacts) if (c.next && c.next.date) ev.push({d: c.next.date, t: "me", label: `${fullName(c)} — ${c.next.label}`, url: "#", pre: "Réseau"});
+  for (const r of NET.spRem || []) if (!r.done) ev.push({d: r.d, t: "me", label: `${SP_REM_TYPE[r.type] || "Rappel"} — ${spRemWho(r)}`, url: "#", pre: "Rappel"});
   for (const tr of Object.values(spTracks())) {  // spontanées : relances et personnes suivantes à venir
     const c = tr.active; if (!c) continue;
     const nm = fullName(c) === "Sans nom" ? c.email : fullName(c);
@@ -1144,7 +1145,8 @@ const SP_ROLE_LABEL = Object.fromEntries(SP_ROLES.map(([k, l]) => [k, l])), SP_R
 const SP_GENERIC = /^(rh|hr|drh|recrutement|recruitment|recruiting|recrute|careers?|carrieres?|jobs?|stages?|internships?|campus|graduates?|talents?|candidatures?|contact|info|infos|hello|bonjour|accueil|admin|office|paris|london)\b/i;
 const spCfg = () => (NET.spCfg = Object.assign({delay: 5, quota: 8, relance: true}, NET.spCfg || {}));
 let SP_ROWS = [];
-let SPSUB = "today", SPF = {firm: "", view: "active"}, SPADD = {firm: "", text: "", top: false};
+let SPSUB = "today", SPF = {firm: "", view: "active"}, SPADD = {firm: "", text: "", top: false, par: false};
+const spKey = c => c.firm + "|" + c.sp.track + (c.sp.parallel ? "|p:" + c.id : "");  // en parallèle = sa propre file d'une personne
 
 /* ---------- jours ouvrés ---------- */
 function addBD(iso, n) {
@@ -1176,8 +1178,8 @@ const spPeople = () => NET.contacts.filter(c => c.sp && c.firm);
 function spTracks() {  // {firm|track: {firm, track, list, active, next, stopped, started}}
   const T = {};
   for (const c of spPeople()) {
-    const key = c.firm + "|" + c.sp.track;
-    (T[key] = T[key] || {firm: c.firm, track: c.sp.track, list: []}).list.push(c);
+    const key = spKey(c);
+    (T[key] = T[key] || {firm: c.firm, track: c.sp.track, parallel: !!c.sp.parallel, list: []}).list.push(c);
   }
   for (const tr of Object.values(T)) {
     tr.list.sort((a, b) => a.sp.rank - b.sp.rank);
@@ -1196,19 +1198,19 @@ function firmPrio(f) {
 }
 function spToday() {
   const T = Object.values(spTracks()), cfg = spCfg(), t = isoDay();
-  const relances = [], suivants = [], nouveaux = [];
+  const relances = [], suivants = [], nouveaux = [], paralleles = [];
   for (const tr of T) {
     if (tr.active && tr.active._st.k === "sent" && tr.active._st.late && cfg.relance) relances.push(tr.active);
-    if (tr.next) (tr.started ? suivants : nouveaux).push(tr.next);
+    if (tr.next) (tr.parallel ? paralleles : tr.started ? suivants : nouveaux).push(tr.next);
   }
   const firstsToday = spPeople().filter(c => c.sp.sent === t && c.sp.first).length;
   nouveaux.sort((a, b) => firmPrio(a.firm) - firmPrio(b.firm) || a.firm.localeCompare(b.firm));
   const room = Math.max(0, cfg.quota - firstsToday);
-  return {relances, suivants, nouveaux: nouveaux.slice(0, room), waitingNew: nouveaux.length - Math.min(room, nouveaux.length), firstsToday,
+  return {relances, suivants, paralleles, rappels: spRemDue(), nouveaux: nouveaux.slice(0, room), waitingNew: nouveaux.length - Math.min(room, nouveaux.length), firstsToday,
           sentToday: spPeople().filter(c => c.sp.sent === t || c.sp.relance === t),
           waiting: T.map(tr => tr.active).filter(Boolean).sort((a, b) => (a._st.due || "").localeCompare(b._st.due || ""))};
 }
-const spTodayCount = () => { const d = spToday(); return d.relances.length + d.suivants.length + d.nouveaux.length; };
+const spTodayCount = () => { const d = spToday(); return d.relances.length + d.suivants.length + d.nouveaux.length + d.paralleles.length + d.rappels.length; };
 
 /* ---------- messages ---------- */
 const SP_TPL = {
@@ -1307,15 +1309,16 @@ function parseSpPaste(text, defFirm) {
   }
   return out;
 }
-function spEnqueue(c, role, top) {
+function spEnqueue(c, role, top, par) {
   const track = role === "rh" ? "rh" : "bank";
   const same = spPeople().filter(x => x.firm === c.firm && x.sp.track === track);
   const base = SP_ROLE_RANK[role] || 3;
   const rank = top ? Math.min(0, ...same.map(x => x.sp.rank)) - 1 : base * 100 + same.length;
   c.sp = {track, role, rank, added: isoDay()};
+  if (par) c.sp.parallel = true;
   c.position = c.position || SP_ROLE_LABEL[role];
 }
-function spAddRows(rows, top) {
+function spAddRows(rows, top, par) {
   let n = 0;
   for (const r of rows) {
     if (!r.firm) continue;
@@ -1327,7 +1330,7 @@ function spAddRows(rows, top) {
            log: [{d: isoDay(), type: "note", text: "Ajouté aux candidatures spontanées"}], source: "spontanee", created: new Date().toISOString(), known: true};
       NET.contacts.push(c);
     }
-    spEnqueue(c, r.role, top);
+    spEnqueue(c, r.role, top, par);
     n++;
   }
   saveNet();
@@ -1341,7 +1344,7 @@ function spSent(id, kind) {
   const t = isoDay();
   if (kind === "relance") { c.sp.relance = t; spLog(c, "Spontanée : relance envoyée"); }
   else {
-    const tr = spTracks()[c.firm + "|" + c.sp.track];
+    const tr = spTracks()[spKey(c)];
     c.sp.sent = t; c.sp.first = !tr || !tr.started; c.sp.subject = spMessage(c, "first").subject;
     if (c.status === "repere") c.status = "contacte";
     spLog(c, "Spontanée envoyée" + (c.sp.first ? "" : " (personne suivante)"));
@@ -1362,7 +1365,7 @@ function spReply(id, outcome) {
   if (outcome === "neg") c.status = "veille";
   if (outcome === "redir") {
     c.sp.closed = true; c.status = "repondu";
-    SPADD = {firm: c.firm, text: "", top: true}; SPSUB = "add";
+    SPADD = {firm: c.firm, text: "", top: true, par: false}; SPSUB = "add";
   }
   saveNet(); render();
   if (outcome === "redir") setTimeout(() => { const ta = $("sppaste"); if (ta) ta.focus(); }, 50);
@@ -1382,7 +1385,12 @@ function spTaskRow(c, kind, label, cls) {
         <button class="btn sm ghost" data-copy="${esc(m.body)}">Copier le texte</button> <button class="btn sm ghost" data-copy="${esc(m.subject)}">Copier l'objet</button></div></details></div>
     <div class="r">${c.email ? `<a class="btn sm ghost" href="${esc(gmailLink(c.email, m))}" target="_blank" rel="noopener" title="Ouvre le brouillon dans Gmail : ajoute ton CV en pièce jointe">Ouvrir dans Gmail</a>` : ""}
       <button class="btn sm" data-spsent="${c.id}" data-kind="${kind}">Envoyé ✓</button>
+      ${kind !== "relance" && !c.sp.parallel ? (o => o ? `<button class="btn sm ghost" data-sppar="${o.id}" title="Écrire aussi à cette personne aujourd'hui, sans attendre">⇉ ${esc(o.first || o.email)} aussi</button>` : "")(spOtherQueued(c)) : ""}
       ${kind !== "relance" ? `<button class="btn sm ghost" data-spskip="${c.id}" title="Ne pas écrire à cette personne">Passer</button>` : `<button class="btn sm ghost" data-spnorel="${c.id}" title="Ne pas relancer : passer directement à la suite après le délai">Pas de relance</button>`}</div></div>`;
+}
+function spOtherQueued(c) {  // la personne suivante de la même file, pour lui écrire en même temps
+  const tr = spTracks()[spKey(c)];
+  return tr ? tr.list.find(x => x !== c && x._st.k === "queued") : null;
 }
 function spReplyBtns(c) {
   return `<button class="btn sm ghost" data-spreply="${c.id}" data-o="pos" title="Réponse positive (call, CV transmis…)">👍</button>
@@ -1397,8 +1405,8 @@ function spCountdown(c) {
 }
 function spViewToday() {
   const D = spToday(), cfg = spCfg(), T = spTracks();
-  for (const c of D.suivants) { const tr = T[c.firm + "|" + c.sp.track]; const p = tr.list.filter(x => x.sp.sent).pop(); c._prevName = p ? (fullName(p) === "Sans nom" ? p.email : fullName(p)) : ""; c._redir = p && p.sp.outcome === "redir"; }
-  const total = D.relances.length + D.suivants.length + D.nouveaux.length;
+  for (const c of D.suivants) { const tr = T[spKey(c)]; const p = tr.list.filter(x => x.sp.sent).pop(); c._prevName = p ? (fullName(p) === "Sans nom" ? p.email : fullName(p)) : ""; c._redir = p && p.sp.outcome === "redir"; }
+  const total = D.relances.length + D.suivants.length + D.nouveaux.length + D.paralleles.length + D.rappels.length;
   const block = (title, sub, list, kind, label, cls) => list.length ? `<div class="section-head"><h2>${title}</h2><span class="c">${list.length}</span><span class="sub" style="margin-left:6px">${sub}</span></div>
     <div class="panel">${list.map(c => spTaskRow(c, kind, label, cls)).join("")}</div>` : "";
   return `${isWeekend() ? `<div class="backup"><span><b>C'est le week-end.</b> Les e-mails sont plus lus du mardi au jeudi matin : tu peux préparer tes envois et les programmer dans Gmail (« Planifier l'envoi »). Les comptes à rebours ne comptent que les jours ouvrés.</span></div>` : ""}
@@ -1409,7 +1417,10 @@ function spViewToday() {
       <div class="kpi"><div class="v">${D.sentToday.length}</div><div class="l">envoyés aujourd'hui</div></div></div>
     ${!spPeople().length ? `<div class="panel empty" style="margin-top:14px">Ta file est vide. Va dans <a data-spsub="add">Ajouter</a> : choisis une boîte et colle les e-mails que tu as trouvés.</div>` : ""}
     ${block("Relances", "pas de réponse depuis " + cfg.delay + " jours ouvrés", D.relances, "relance", "Relance", "b-warn")}
+    ${D.rappels.length ? `<div class="section-head"><h2>Rappels du jour</h2><span class="c">${D.rappels.length}</span><span class="sub" style="margin-left:6px">programmés dans « À venir »</span></div>
+      <div class="panel">${D.rappels.map(spRemRow).join("")}</div>` : ""}
     ${block("Personnes suivantes", "la personne d'avant n'a pas répondu", D.suivants, "first", "Personne suivante", "b-info")}
+    ${block("En parallèle", "contactés sans attendre les autres de la boîte", D.paralleles, "first", "En parallèle", "b-info")}
     ${block("Nouvelles boîtes", D.waitingNew ? `quota du jour, ${D.waitingNew} autre${D.waitingNew > 1 ? "s" : ""} en attente pour les jours suivants` : "quota du jour", D.nouveaux, "first", "Premier contact", "b-brand")}
     ${spPeople().length && !total ? `<div class="panel empty" style="margin-top:14px">Rien à envoyer aujourd'hui ${D.waitingNew ? "(quota atteint)" : ""}. ${D.waiting.length ? "Tes e-mails suivent leur compte à rebours." : "Ajoute des contacts pour lancer de nouvelles boîtes."}</div>` : ""}
     ${D.sentToday.length ? `<div class="section-head"><h2>Envoyés aujourd'hui</h2><span class="c">${D.sentToday.length}</span></div>
@@ -1418,12 +1429,17 @@ function spViewToday() {
     ${D.waiting.length ? `<div class="section-head"><h2>En attente de réponse</h2><span class="c">${D.waiting.length}</span><span class="sub" style="margin-left:6px">quand tu reçois une réponse, note-la ici : la file de la boîte s'arrête</span></div>
       <div class="panel">${D.waiting.map(c => `<div class="sprow"><div class="t"><b>${esc(fullName(c) === "Sans nom" ? c.email : fullName(c))}</b>
         <div class="meta"><span>${esc(c.firm)}</span>${spRoleBadge(c)}<span class="badge ${SP_STATE[c._st.k][1]} b-plain">${SP_STATE[c._st.k][0]} le ${fmt(c._st.k === "relanced" ? c.sp.relance : c.sp.sent)}</span><span class="sub">⏳ ${spCountdown(c)}</span></div></div>
-        <div class="r">${spReplyBtns(c)}</div></div>`).join("")}</div>` : ""}
-    <p class="note">Rappels : ajoute ton CV en pièce jointe dans Gmail avant d'envoyer. Un e-mail = une personne, jamais plusieurs destinataires en copie. Une seule personne à la fois par boîte côté banquiers ; les RH suivent leur propre file en parallèle.</p>`;
+        <div class="r">${spReplyBtns(c)}<button class="btn sm ghost" data-spremfor="${c.id}" title="Programmer un rappel">⏰</button></div></div>`).join("")}</div>` : ""}
+    <p class="note">Rappels : ajoute ton CV en pièce jointe dans Gmail avant d'envoyer. Un e-mail = une personne, jamais plusieurs destinataires en copie. Par défaut, une personne à la fois par boîte côté banquiers (les RH ont leur propre file) ; « ⇉ … aussi » écrit à la suivante en même temps.</p>`;
 }
 function spViewTrack() {
   const T = Object.values(spTracks()), q = nnorm(SPF.firm);
   const firms = [...new Set(T.map(t => t.firm))].filter(f => !q || nnorm(f).includes(q));
+  const spGroups = trs => {  // files normales, puis toutes les personnes en parallèle ensemble
+    const par = trs.filter(t => t.parallel);
+    return trs.filter(t => !t.parallel).sort((a, b) => a.track.localeCompare(b.track))
+      .concat(par.length ? [{parallel: true, list: par.flatMap(t => t.list)}] : []);
+  };
   const status = tr => tr.stopper ? (tr.stopper.sp.outcome === "neg" ? "neg" : "pos") : tr.active ? "wait" : tr.next ? "todo" : "done";
   const byFirm = f => T.filter(t => t.firm === f);
   const fstat = f => { const s = byFirm(f).map(status); return s.includes("pos") ? "pos" : s.includes("wait") ? "wait" : s.includes("todo") ? "todo" : s.includes("neg") ? "neg" : "done"; };
@@ -1442,16 +1458,17 @@ function spViewTrack() {
       <input type="search" id="spq" placeholder="Rechercher une boîte…" value="${esc(SPF.firm)}"></div>
     ${shown.length ? shown.map(f => `<div class="card" style="margin-bottom:12px"><div class="card-h"><h3>${esc(f)}</h3><span class="badge ${LABEL[fstat(f)][1]} b-plain">${LABEL[fstat(f)][0]}</span>
         ${(NET.firms[f] || {}).prio ? `<span class="c">effort ${effortLetter(NET.firms[f].prio)}</span>` : ""}<a data-spaddfirm="${esc(f)}">+ Ajouter des contacts</a></div>
-      ${byFirm(f).sort((a, b) => a.track.localeCompare(b.track)).map(tr => `<div class="sptrack"><div class="sub" style="padding:8px 16px 0;font-weight:600">${tr.track === "rh" ? "File RH" : "File banquiers"}
+      ${spGroups(byFirm(f)).map(tr => `<div class="sptrack"><div class="sub" style="padding:8px 16px 0;font-weight:600">${tr.parallel ? "En parallèle" : tr.track === "rh" ? "File RH" : "File banquiers"}
           ${tr.stopper ? ` · arrêtée : ${esc(fullName(tr.stopper) === "Sans nom" ? tr.stopper.email : fullName(tr.stopper))} a répondu <a data-spresume="${tr.stopper.id}">reprendre la file</a>` : ""}</div>
         ${tr.list.map((c, i) => `<div class="sprow ${["skip", "noreply"].includes(c._st.k) ? "done" : ""}"><div class="t"><div class="meta"><b style="color:var(--ink);font-size:13px">${i + 1}. ${esc(fullName(c) === "Sans nom" ? c.email : fullName(c))}</b>${spRoleBadge(c)}
             <span class="badge ${SP_STATE[c._st.k][1]} b-plain">${SP_STATE[c._st.k][0]}</span>
             <span class="sub">${[c.sp.sent ? "envoyé le " + fmt(c.sp.sent) : "", c.sp.relance ? "relancé le " + fmt(c.sp.relance) : "", c.sp.reply ? "réponse le " + fmt(c.sp.reply) : "", spCountdown(c) ? "⏳ " + spCountdown(c) : ""].filter(Boolean).join(" · ")}</span></div>
             <span class="sub">${esc(c.email || "")}</span></div>
           <div class="r">${["sent", "relanced"].includes(c._st.k) ? spReplyBtns(c) : ""}
-            ${c._st.k === "queued" ? `<button class="btn sm ghost" data-spmove="${c.id}" data-dir="-1" title="Monter">↑</button><button class="btn sm ghost" data-spmove="${c.id}" data-dir="1" title="Descendre">↓</button>
+            ${c._st.k === "queued" && c.sp.parallel ? `<button class="btn sm ghost" data-spunpar="${c.id}" title="Remettre dans la file d'attente">↩ File</button>` : ""}
+            ${c._st.k === "queued" && !c.sp.parallel ? `<button class="btn sm ghost" data-sppar="${c.id}" title="Lui écrire maintenant, sans attendre les autres">⇉ Parallèle</button><button class="btn sm ghost" data-spmove="${c.id}" data-dir="-1" title="Monter">↑</button><button class="btn sm ghost" data-spmove="${c.id}" data-dir="1" title="Descendre">↓</button>
               <button class="btn sm ghost" data-sprole="${c.id}" title="Changer le niveau">Niveau</button>` : ""}
-            <button class="btn sm ghost" data-nopen="${c.id}">Fiche</button>${!c.sp.sent ? `<button class="btn sm ghost" data-sprm="${c.id}" title="Retirer de la file">✕</button>` : ""}</div></div>`).join("")}</div>`).join("")}</div>`).join("")
+            <button class="btn sm ghost" data-spremfor="${c.id}" title="Programmer un rappel pour cette personne">⏰</button><button class="btn sm ghost" data-nopen="${c.id}">Fiche</button>${!c.sp.sent ? `<button class="btn sm ghost" data-sprm="${c.id}" title="Retirer de la file">✕</button>` : ""}</div></div>`).join("")}</div>`).join("")}</div>`).join("")
       : `<div class="panel empty">${firms.length ? "Aucune boîte dans cette vue." : "Aucune boîte en campagne pour l'instant."}</div>`}`;
 }
 function spViewAdd() {
@@ -1461,7 +1478,8 @@ function spViewAdd() {
   const existing = SPADD.firm ? NET.contacts.filter(c => c.firm === SPADD.firm && c.email && !c.sp) : [];
   return `<div class="card"><div class="card-h"><h3>Ajout express</h3><span class="c">choisis la boîte, colle, valide (Ctrl + Entrée)</span></div><div style="padding:12px 16px 16px">
     <div class="grid2" style="grid-template-columns:minmax(0,1fr) auto;align-items:end"><label class="fld">Boîte<input id="spfirm" list="spfirms" value="${esc(SPADD.firm)}" placeholder="Vide = devinée depuis le nom de domaine de l'e-mail" autocomplete="off"></label>
-      <label class="check" style="margin-bottom:12px"><input type="checkbox" id="sptop" ${SPADD.top ? "checked" : ""}> En tête de file (redirection)</label></div>
+      <div style="display:grid;gap:4px;margin-bottom:12px"><label class="check"><input type="checkbox" id="sptop" ${SPADD.top ? "checked" : ""}> En tête de file (redirection)</label>
+        <label class="check" title="Chaque personne a son propre compte à rebours, sans attendre les autres"><input type="checkbox" id="sppar" ${SPADD.par ? "checked" : ""}> Contacter en parallèle (sans attendre)</label></div></div>
     <datalist id="spfirms">${firmOpts}</datalist>
     <textarea id="sppaste" placeholder="Colle n'importe quoi qui contient des e-mails, par exemple :
 jean.dupont@lazard.com
@@ -1493,7 +1511,7 @@ function spRefreshPreview() {
   $("spdo").disabled = !ok; $("spdo").textContent = `Ajouter ${ok || ""} à la file`;
 }
 function spDoAdd() {
-  const n = spAddRows(SP_ROWS.length ? SP_ROWS : parseSpPaste(SPADD.text, SPADD.firm.trim()), SPADD.top);
+  const n = spAddRows(SP_ROWS.length ? SP_ROWS : parseSpPaste(SPADD.text, SPADD.firm.trim()), SPADD.top, SPADD.par);
   SPADD.text = ""; SPADD.top = false; SP_ROWS = [];
   render();
   const ta = $("sppaste"); if (ta) ta.focus();
@@ -1503,11 +1521,97 @@ function toast(text) {
   let t = $("toast"); if (!t) { t = document.createElement("div"); t.id = "toast"; t.className = "toast"; document.body.appendChild(t); }
   t.textContent = text; t.classList.add("on"); clearTimeout(window._toastT); window._toastT = setTimeout(() => t.classList.remove("on"), 2500);
 }
+/* ---------- À venir : rappels datés (e-mail, LinkedIn, appel…) + échéances automatiques ---------- */
+const SP_REM_TYPE = {email: "E-mail", linkedin: "Message LinkedIn", call: "Appel", candidature: "Candidature", autre: "À faire"};
+let SPREMF = {d: "", type: "email", who: "", firm: "", note: "", edit: ""};
+const spRems = () => (NET.spRem = NET.spRem || []);
+const spRemContact = r => r.contact ? NET.contacts.find(c => c.id === r.contact) : null;
+function spRemWho(r) {
+  const c = spRemContact(r);
+  return [c ? (fullName(c) === "Sans nom" ? c.email : fullName(c)) : r.who, r.firm || (c && c.firm)].filter(Boolean).join(" · ") || "—";
+}
+const spRemDue = () => spRems().filter(r => !r.done && r.d <= isoDay()).sort((a, b) => a.d.localeCompare(b.d));
+function spRemRow(r) {
+  const c = spRemContact(r), late = daysFrom(r.d);
+  const link = c && r.type === "linkedin" && c.url ? `<a class="btn sm ghost" href="${esc(c.url)}" target="_blank" rel="noopener">Profil LinkedIn</a>`
+    : c && r.type === "email" && c.email ? `<a class="btn sm ghost" href="${esc(gmailLink(c.email, {subject: "", body: ""}))}" target="_blank" rel="noopener">Ouvrir dans Gmail</a>` : "";
+  return `<div class="sprow"><div class="t"><div class="meta"><b style="color:var(--ink);font-size:13.5px">${esc(SP_REM_TYPE[r.type] || "Rappel")} — ${esc(spRemWho(r))}</b>
+      ${late < 0 ? `<span class="badge b-bad b-plain">en retard de ${-late} j</span>` : late === 0 ? `<span class="badge b-warn b-plain">aujourd'hui</span>` : `<span class="badge b-grey b-plain">${fmt(r.d, true)} · dans ${late} j</span>`}</div>
+      ${r.note ? `<span class="sub" style="white-space:pre-wrap">${esc(r.note)}</span>` : ""}</div>
+    <div class="r">${link}<button class="btn sm" data-remdone="${r.id}">Fait ✓</button><button class="btn sm ghost" data-remsnooze="${r.id}" title="Reporter d'une semaine">+1 sem.</button>
+      <button class="btn sm ghost" data-remedit="${r.id}">Modifier</button></div></div>`;
+}
+function spViewPlan() {
+  const t = isoDay(), f = SPREMF;
+  const preset = (n, l) => `<button type="button" class="chip sm ${f.d === addDays(n) ? "on" : ""}" data-rempreset="${n}">${l}</button>`;
+  const people = NET.contacts.filter(c => c.firm || c.email).map(c => `<option value="${esc((fullName(c) === "Sans nom" ? c.email : fullName(c)) + (c.firm ? " — " + c.firm : ""))}">`).join("");
+  // échéances automatiques des spontanées (relances, personnes suivantes) pour tout voir au même endroit
+  const auto = Object.values(spTracks()).filter(tr => tr.active).map(tr => { const c = tr.active;
+    return {auto: true, d: c._st.due, label: `${c._st.k === "sent" && spCfg().relance && !c._st.next ? "Relancer" : "Personne suivante après"} ${fullName(c) === "Sans nom" ? c.email : fullName(c)}`, firm: c.firm}; });
+  const items = spRems().filter(r => !r.done).concat(auto).sort((a, b) => a.d.localeCompare(b.d));
+  const bucket = d => { const n = daysFrom(d); return n < 0 ? "En retard" : n === 0 ? "Aujourd'hui" : n <= 7 ? "Dans les 7 jours" : n <= 31 ? "Dans le mois" : toDate(d).toLocaleDateString("fr-FR", {month: "long", year: "numeric"}).replace(/^./, x => x.toUpperCase()); };
+  const groups = {}; items.forEach(x => (groups[bucket(x.d)] = groups[bucket(x.d)] || []).push(x));
+  const autoRow = x => `<div class="sprow done" style="opacity:.8"><div class="t"><div class="meta"><b style="color:var(--ink);font-size:13px">${esc(x.label)}</b><span>${esc(x.firm)}</span>
+      <span class="badge b-grey b-plain">${fmt(x.d, true)}</span><span class="badge b-brand b-plain">auto</span></div></div><div class="r"><button class="btn sm ghost" data-spsub="track">Suivi</button></div></div>`;
+  const doneList = spRems().filter(r => r.done).sort((a, b) => b.done.localeCompare(a.done)).slice(0, 10);
+  return `<div class="card"><div class="card-h"><h3>${f.edit ? "Modifier le rappel" : "Programmer un rappel"}</h3><span class="c">un e-mail, un message LinkedIn ou un appel à ne pas oublier</span></div>
+    <form id="remform" style="padding:12px 16px 16px">
+      <div class="grid2"><label class="fld">Quand<input type="date" name="d" id="remd" value="${esc(f.d)}" required></label>
+        <label class="fld">Quoi<select name="type" id="remtype">${Object.entries(SP_REM_TYPE).map(([k, l]) => `<option value="${k}" ${f.type === k ? "selected" : ""}>${l}</option>`).join("")}</select></label></div>
+      <div style="display:flex;gap:6px;flex-wrap:wrap;margin:-4px 0 10px">${preset(1, "demain")}${preset(7, "dans 1 semaine")}${preset(14, "dans 2 semaines")}${preset(30, "dans 1 mois")}${preset(61, "dans 2 mois")}${preset(91, "dans 3 mois")}</div>
+      <div class="grid2"><label class="fld">À qui<input name="who" id="remwho" list="rempeople" value="${esc(f.who)}" placeholder="Un contact de ton réseau, ou un nom" autocomplete="off"></label>
+        <label class="fld">Boîte<input name="firm" id="remfirm" list="spfirms" value="${esc(f.firm)}" autocomplete="off"></label></div>
+      <datalist id="rempeople">${people}</datalist><datalist id="spfirms">${allFirms().map(x => `<option value="${esc(x.name)}">`).join("")}</datalist>
+      <label class="fld">Note<input name="note" id="remnote" value="${esc(f.note)}" placeholder="Ex. : la relancer après la clôture de son deal, lui parler du webinaire, demander l'intro à X…"></label>
+      <div class="dlg-actions">${f.edit ? `<button type="button" class="btn ghost" data-remdel="${f.edit}" style="margin-right:auto;color:var(--bad)">Supprimer</button><button type="button" class="btn ghost" data-remcancel>Annuler</button>` : ""}
+        <button class="btn" type="submit">${f.edit ? "Enregistrer" : "Ajouter le rappel"}</button></div></form></div>
+    ${items.length ? Object.entries(groups).map(([k, g]) => `<div class="section-head"><h2>${esc(k)}</h2><span class="c">${g.length}</span></div>
+      <div class="panel">${g.map(x => x.auto ? autoRow(x) : spRemRow(x)).join("")}</div>`).join("")
+      : `<div class="panel empty" style="margin-top:14px">Rien de prévu. Programme un rappel ci-dessus : il remontera dans « Aujourd'hui » le jour J.</div>`}
+    ${doneList.length ? `<details style="margin-top:14px"><summary class="sub" style="cursor:pointer">Faits récemment (${doneList.length})</summary><div class="panel" style="margin-top:8px">${doneList.map(r => `<div class="sprow done"><div class="t"><span>${esc(SP_REM_TYPE[r.type])} — ${esc(spRemWho(r))} <span class="sub">· fait le ${fmt(r.done)}</span></span></div>
+      <div class="r"><button class="btn sm ghost" data-remundo="${r.id}">Annuler</button></div></div>`).join("")}</div></details>` : ""}
+    <p class="note">Les lignes « auto » sont les relances et les personnes suivantes calculées par tes spontanées. Les rappels apparaissent aussi dans le Calendrier.</p>`;
+}
+function spRemSave() {
+  const v = Object.fromEntries(new FormData($("remform")));
+  if (!v.d) return;
+  const who = v.who.trim(), c = NET.contacts.find(x => who && ((fullName(x) === "Sans nom" ? x.email : fullName(x)) + (x.firm ? " — " + x.firm : "")) === who);
+  const fields = {d: v.d, type: v.type, who: c ? "" : who, contact: c ? c.id : "", firm: v.firm.trim() || (c && c.firm) || "", note: v.note.trim()};
+  const r = spRems().find(x => x.id === SPREMF.edit);
+  if (r) Object.assign(r, fields); else spRems().push({id: "r" + Date.now().toString(36), created: isoDay(), ...fields});
+  if (c) spLog(c, `Rappel programmé le ${fmt(v.d, true)} : ${SP_REM_TYPE[v.type]}${fields.note ? " — " + fields.note : ""}`, "note");
+  SPREMF = {d: "", type: v.type, who: "", firm: "", note: "", edit: ""};
+  saveNet(); render(); toast(r ? "Rappel modifié" : `Rappel ajouté pour le ${fmt(v.d, true)}`);
+}
+document.addEventListener("submit", e => { if (e.target.id === "remform") { e.preventDefault(); spRemSave(); } });
+document.addEventListener("click", e => {
+  let el; const hit = s => e.target.closest(s);
+  const rem = id => spRems().find(x => x.id === id);
+  const keepForm = () => { const f = $("remform"); if (f) Object.assign(SPREMF, Object.fromEntries(new FormData(f))); };
+  if ((el = hit("[data-rempreset]"))) { keepForm(); SPREMF.d = addDays(+el.dataset.rempreset); render(); return; }
+  if ((el = hit("[data-remdone]"))) { const r = rem(el.dataset.remdone); r.done = isoDay(); const c = spRemContact(r); if (c) spLog(c, `Fait : ${SP_REM_TYPE[r.type]}${r.note ? " — " + r.note : ""}`, r.type === "call" ? "call" : "message"); saveNet(); render(); return; }
+  if ((el = hit("[data-remundo]"))) { delete rem(el.dataset.remundo).done; saveNet(); render(); return; }
+  if ((el = hit("[data-remsnooze]"))) { const r = rem(el.dataset.remsnooze); const d = toDate(r.d < isoDay() ? isoDay() : r.d); d.setDate(d.getDate() + 7); r.d = isoDay(d); saveNet(); render(); toast("Reporté au " + fmt(r.d, true)); return; }
+  if ((el = hit("[data-remedit]"))) { const r = rem(el.dataset.remedit), c = spRemContact(r);
+    SPREMF = {d: r.d, type: r.type, who: c ? (fullName(c) === "Sans nom" ? c.email : fullName(c)) + (c.firm ? " — " + c.firm : "") : r.who, firm: r.firm, note: r.note, edit: r.id};
+    SPSUB = "plan"; render(); window.scrollTo({top: 0}); return; }
+  if ((el = hit("[data-remdel]"))) { if (confirm("Supprimer ce rappel ?")) { NET.spRem = spRems().filter(x => x.id !== el.dataset.remdel); SPREMF = {d: "", type: "email", who: "", firm: "", note: "", edit: ""}; saveNet(); render(); } return; }
+  if (hit("[data-remcancel]")) { SPREMF = {d: "", type: "email", who: "", firm: "", note: "", edit: ""}; render(); return; }
+  if ((el = hit("[data-spremfor]"))) { const c = NET.contacts.find(x => x.id === el.dataset.spremfor);
+    SPREMF = {d: addDays(30), type: c.url && !c.email ? "linkedin" : "email", who: (fullName(c) === "Sans nom" ? c.email : fullName(c)) + (c.firm ? " — " + c.firm : ""), firm: c.firm || "", note: "", edit: ""};
+    SPSUB = "plan"; render(); window.scrollTo({top: 0}); setTimeout(() => $("remnote") && $("remnote").focus(), 30); return; }
+});
+document.addEventListener("change", e => {  // un contact choisi dans la liste remplit la boîte
+  if (e.target.id !== "remwho") return;
+  const c = NET.contacts.find(x => ((fullName(x) === "Sans nom" ? x.email : fullName(x)) + (x.firm ? " — " + x.firm : "")) === e.target.value);
+  if (c && c.firm && $("remfirm") && !$("remfirm").value) $("remfirm").value = c.firm;
+});
+
 function renderSpont() {
-  const subs = [["today", `Aujourd'hui${spTodayCount() ? " · " + spTodayCount() : ""}`], ["track", "Suivi par boîte"], ["add", "Ajouter"]];
+  const subs = [["today", `Aujourd'hui${spTodayCount() ? " · " + spTodayCount() : ""}`], ["plan", "À venir"], ["track", "Suivi par boîte"], ["add", "Ajouter"]];
   $("v-spont").innerHTML = `<div class="page-title"><h1>Spontanées</h1><p>Ton planning d'e-mails : à qui écrire aujourd'hui, les relances, et la personne suivante quand quelqu'un ne répond pas</p></div>
     <div class="subnav" style="margin-bottom:14px">${subs.map(([k, l]) => `<button class="sub ${SPSUB === k ? "on" : ""}" data-spsub="${k}">${l}</button>`).join("")}</div>
-    ${SPSUB === "track" ? spViewTrack() : SPSUB === "add" ? spViewAdd() : spViewToday()}`;
+    ${SPSUB === "track" ? spViewTrack() : SPSUB === "add" ? spViewAdd() : SPSUB === "plan" ? spViewPlan() : spViewToday()}`;
 }
 document.addEventListener("click", e => {
   let el;
@@ -1522,7 +1626,7 @@ document.addEventListener("click", e => {
   if ((el = hit("[data-sprm]"))) { const c = NET.contacts.find(x => x.id === el.dataset.sprm); delete c.sp; saveNet(); render(); return; }
   if ((el = hit("[data-splang]"))) { const c = NET.contacts.find(x => x.id === el.dataset.splang); const l = spLang(c) === "fr" ? "en" : "fr"; delete c.sp.lang; firmNote(c.firm).spLang = l; saveNet(); render(); toast(`${c.firm} : messages en ${l === "fr" ? "français" : "anglais"}`); return; }
   if ((el = hit("[data-spview]"))) { SPF.view = el.dataset.spview; render(); return; }
-  if ((el = hit("[data-spaddfirm]"))) { SPADD = {firm: el.dataset.spaddfirm, text: "", top: false}; SPSUB = "add"; render(); setTimeout(() => $("sppaste").focus(), 30); return; }
+  if ((el = hit("[data-spaddfirm]"))) { SPADD = {firm: el.dataset.spaddfirm, text: "", top: false, par: false}; SPSUB = "add"; render(); setTimeout(() => $("sppaste").focus(), 30); return; }
   if ((el = hit("[data-spexist1]"))) { const c = NET.contacts.find(x => x.id === el.dataset.spexist1); spEnqueue(c, guessRole(c.position) || "banker"); saveNet(); render(); return; }
   if ((el = hit("[data-spexist]"))) { NET.contacts.filter(c => c.firm === el.dataset.spexist && c.email && !c.sp).forEach(c => spEnqueue(c, guessRole(c.position) || "banker")); saveNet(); render(); return; }
   if ((el = hit("[data-sprole]"))) {
@@ -1530,8 +1634,10 @@ document.addEventListener("click", e => {
     const v = prompt("Niveau : " + SP_ROLES.map(([k, l], i) => `${i + 1} = ${l}`).join(", "), String(SP_ROLES.findIndex(([k]) => k === c.sp.role) + 1));
     const r = SP_ROLES[+v - 1]; if (r) { c.sp.role = r[0]; c.sp.track = r[0] === "rh" ? "rh" : "bank"; c.position = c.position || r[1]; saveNet(); render(); } return;
   }
+  if ((el = hit("[data-sppar]"))) { const c = NET.contacts.find(x => x.id === el.dataset.sppar); c.sp.parallel = true; spLog(c, "Spontanée : contacté·e en parallèle", "note"); saveNet(); render(); toast(`${fullName(c) === "Sans nom" ? c.email : fullName(c)} : à contacter aujourd'hui, en parallèle`); return; }
+  if ((el = hit("[data-spunpar]"))) { const c = NET.contacts.find(x => x.id === el.dataset.spunpar); delete c.sp.parallel; saveNet(); render(); return; }
   if ((el = hit("[data-spmove]"))) {
-    const c = NET.contacts.find(x => x.id === el.dataset.spmove), tr = spTracks()[c.firm + "|" + c.sp.track].list, i = tr.indexOf(c), j = i + +el.dataset.dir;
+    const c = NET.contacts.find(x => x.id === el.dataset.spmove), tr = spTracks()[spKey(c)].list, i = tr.indexOf(c), j = i + +el.dataset.dir;
     if (j >= 0 && j < tr.length && tr[j]._st.k === "queued") { const r = c.sp.rank; c.sp.rank = tr[j].sp.rank; tr[j].sp.rank = r; if (c.sp.rank === r) c.sp.rank += +el.dataset.dir * 0.5; saveNet(); render(); }
     return;
   }
@@ -1542,6 +1648,7 @@ document.addEventListener("input", e => {
   if (id === "sppaste") { SPADD.text = e.target.value; clearTimeout(window._spT); window._spT = setTimeout(spRefreshPreview, 200); }
   if (id === "spfirm") { SPADD.firm = e.target.value; clearTimeout(window._spT); window._spT = setTimeout(spRefreshPreview, 200); }
   if (id === "sptop") SPADD.top = e.target.checked;
+  if (id === "sppar") SPADD.par = e.target.checked;
   if (id === "spq") { SPF.firm = e.target.value; const pos = e.target.selectionStart; render(); const q = $("spq"); q.focus(); q.setSelectionRange(pos, pos); }
   if (["spdelay", "spquota"].includes(id) && +e.target.value > 0) { spCfg()[id === "spdelay" ? "delay" : "quota"] = +e.target.value; saveNet(); }
   if (id === "sprel") { spCfg().relance = e.target.checked; saveNet(); }
