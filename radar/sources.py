@@ -374,6 +374,24 @@ def watch(src):
     return out
 
 
+def join(src):
+    """JOIN (join.com): the company page embeds its job list as JSON (island-page-data), 5 per page."""
+    out, page = [], 1
+    while page <= 20:
+        html = get_text(f"https://join.com/companies/{src['source_id']}" + (f"?page={page}" if page > 1 else ""))
+        m = re.search(r'id="island-page-data"[^>]*>(.*?)</script>', html, re.S)
+        jobs = json.loads(m.group(1))["pageData"]["jobs"]
+        for j in jobs["items"]:
+            city = j.get("city") or {}
+            out.append({"key": str(j["id"]), "title": j["title"],
+                        "location": ", ".join(x for x in [city.get("cityName"), city.get("countryName")] if x),
+                        "url": f"https://join.com/companies/{src['source_id']}/{j['idParam']}", "posted": _date(j.get("createdAt"))})
+        if page >= (jobs.get("pagination") or {}).get("pageCount", 1):
+            break
+        page += 1
+    return out
+
+
 # ---------------------------------------------------------------- Aggregators (one row = one search, many firms)
 # Each job carries its own "company". Searches are listed in searches.csv: source,query,location,label.
 def _ago(txt):
@@ -588,6 +606,6 @@ FETCHERS = {
     "workday": workday, "oracle": oracle, "greenhouse": greenhouse, "lever": lever, "ashby": ashby,
     "smartrecruiters": smartrecruiters, "recruitee": recruitee, "workable": workable, "pinpoint": pinpoint,
     "rss": rss, "teamtailor": rss, "goldman": goldman, "eightfold": eightfold, "beesite": beesite,
-    "oleeo": oleeo, "html": html_links, "watch": watch, "wttj_company": wttj_company, "avature": avature, "brassring": brassring, "wp_jobs": wp_jobs, "sf_xml": sf_xml,
+    "oleeo": oleeo, "html": html_links, "watch": watch, "wttj_company": wttj_company, "avature": avature, "brassring": brassring, "wp_jobs": wp_jobs, "sf_xml": sf_xml, "join": join,
     **AGGREGATORS,
 }
