@@ -69,7 +69,7 @@ def load_searches():
     return out
 
 
-SOURCE_LABEL = {"linkedin": "LinkedIn", "jobteaser": "JobTeaser", "wttj": "Welcome to the Jungle", "trackr": "TrackR"}
+SOURCE_LABEL = {"equitas": "Equitas Finance", "efc": "eFinancialCareers", "linkedin": "LinkedIn", "jobteaser": "JobTeaser", "wttj": "Welcome to the Jungle", "trackr": "TrackR"}
 AGG_CLOSE_DAYS = 10  # a job-board posting not seen for this long is considered closed
 
 # ------------------------------------------------------------------ schedule

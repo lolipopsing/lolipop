@@ -691,7 +691,46 @@ def sf_xml(src):
     return out
 
 
-AGGREGATORS = {"linkedin": linkedin, "jobteaser": jobteaser, "wttj": wttj, "trackr": trackr}
+def equitas(src):
+    """Equitas Finance « Offres du jour »: a hand-curated daily list (M&A, PE, TS) that links to each original posting.
+    Rows blurred for members only ("Entreprise · Ville", no link) are skipped."""
+    page = get_text("https://www.equitasfinance.org/offres-du-jour")
+    out = {}
+    for row in page.split('class="row offer-row"')[1:]:
+        title = re.search(r'class="offer-title" title="([^"]*)"', row)
+        own = re.search(r'href="(/offres-du-jour/offre/([0-9a-f-]+))"', row)
+        ext = re.search(r'class="lnk t-small" href="([^"]+)"', row)
+        who = re.search(r'class="t-small c-2"[^>]*>(.*?)</span>', row, re.S)
+        if not (title and own and ext and who):
+            continue
+        company, _, location = _clean(htmllib.unescape(re.sub(r"<!--.*?-->", "", who.group(1)))).partition(" · ")
+        badges = re.findall(r'class="badge b-blue">([^<]*)<', row)
+        out[own.group(2)] = {"key": own.group(2), "title": _clean(htmllib.unescape(title.group(1))), "company": company.strip(),
+                             "location": location.strip(), "url": htmllib.unescape(ext.group(1)), "posted": None,
+                             "internship": any(re.search(r"stage|intern|alternance", b, re.I) for b in badges)}
+    return list(out.values())
+
+
+def efc(src):
+    """eFinancialCareers public search API. source_id: "keywords|countryCode2" (FR, GB, US). Titles must say
+    internship themselves (the API ignores the contract filter)."""
+    q, _, cc = src["source_id"].partition("|")
+    out = {}
+    for page_no in (1, 2, 3):
+        d = get_json(f"https://job-search-api.efinancialcareers.com/v1/efc/jobs/search?q={quote(q)}&countryCode2={cc or 'FR'}"
+                     f"&page={page_no}&pageSize=50&language=en")
+        items = d.get("data") or []
+        for j in items:
+            loc = j.get("jobLocation") or {}
+            out[j["id"]] = {"key": j["id"], "title": _clean(j["title"]), "company": j.get("companyName") or j.get("clientBrandName") or "",
+                            "location": loc.get("displayName") or "", "posted": _date(j.get("postedDate")),
+                            "url": "https://www.efinancialcareers.com" + j["detailsPageUrl"]}
+        if len(items) < 50:
+            break
+    return list(out.values())
+
+
+AGGREGATORS = {"equitas": equitas, "efc": efc, "linkedin": linkedin, "jobteaser": jobteaser, "wttj": wttj, "trackr": trackr}
 
 
 FETCHERS = {
