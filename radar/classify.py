@@ -33,7 +33,7 @@ TARGET = re.compile(
 
 NON_TARGET = re.compile(
     r"software|developer|d[ée]veloppeu|engineer|ing[ée]nieur|technolog|cyber|data scien|data engineer|devops|cloud"
-    r"|human resources|\bhr\b|ressources humaines|recruit|talent acquisition|marketing|communication|graphic|design|legal"
+    r"|human resources|\bhr\b|\brh\b|ressources humaines|recruit|talent acquisition|marketing|communication|graphic|design|legal"
     r"|juriste|juridique|compliance|conformit|internal audit|audit interne|operations|op[ée]rations|middle office"
     r"|back office|accounting|comptab|\btax\b|fiscal|facilities|wealth|retail bank|branch|teller|client service"
     r"|customer|call cent|payroll|procurement|achats|supply chain|administrative|assistant|architect|support|project manag"
@@ -131,7 +131,7 @@ COUNTRIES = [
     ("Royaume-Uni", r"london|londres|united kingdom|\buk\b|\bgb\b|england|scotland|edinburgh|manchester|birmingham|glasgow|bournemouth|leeds|bristol|canary wharf"),
     ("États-Unis", r"new york|\bnyc\b|united states|\busa\b|\bus\b|chicago|san francisco|boston|los angeles|houston|dallas|charlotte|menlo park|greenwich|miami|atlanta|washington|jersey city|wilmington|denver|palo alto|seattle|minneapolis|st\.? louis|richmond|philadelphia|austin|baltimore|nashville|tennessee|saratoga|, (ny|ca|tx|il|ma|nc|ga|fl|co|ct|nj|pa|de|va|wa|mn|mo|tn|oh|wi|az|ut)\b"),
     ("Suisse", r"gen[eè]v|geneva|zurich|z[üu]rich|lausanne|switzerland|suisse|\bbaar\b|\bzug\b|lugano|basel|b[âa]le|nyon"),
-    ("Allemagne", r"frankfurt|francfort|munich|m[üu]nchen|berlin|germany|deutschland|hamburg|d[üu]sseldorf|cologne|k[öo]ln|stuttgart|taunus"),
+    ("Allemagne", r"frankfurt|francfort|munich|m[üu]nchen|berlin|germany|allemagne|deutschland|hamburg|d[üu]sseldorf|cologne|k[öo]ln|stuttgart|taunus"),
     ("Luxembourg", r"luxembourg|luxemburg"),
     ("Belgique", r"brussels|bruxelles|belgium|belgique|antwerp"),
     ("Pays-Bas", r"amsterdam|netherlands|rotterdam|the hague|\bnl\b"),
@@ -161,6 +161,8 @@ COUNTRIES = [
     ("Philippines", r"manila|philippines"),
     ("Taïwan", r"taipei|taiwan"),
     ("Kazakhstan", r"almaty|kazakhstan"),
+    ("Tunisie", r"tunis"),
+    ("Maroc", r"casablanca|rabat|maroc|morocco"),
 ]
 COUNTRIES = [(name, re.compile(rx, I)) for name, rx in COUNTRIES]
 

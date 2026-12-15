@@ -85,6 +85,8 @@ def rhythm(c, spring_firms):
         return "spring" if c["source_id"].endswith("spring-weeks") else "normal"
     if c.get("aggregator"):
         return "2h" if c["source"] == "jobteaser" else "hourly"
+    if c["source"] == "csod":  # ~100 page reads per pass (no search API without a session token)
+        return "hourly"
     if c["source"] == "oleeo":  # bot check when hit too often: every 15 min, except banks that run springs
         return "spring" if c["name"] in spring_firms else "normal"
     if c.get("category") in SPRING_CATEGORIES or c.get("tier") == "1" or c["name"] in spring_firms:
@@ -406,7 +408,11 @@ def scan():
             for k in ("deadline", "event", "restriction"):
                 if r.get(k):
                     jobs[jid][k] = r[k]
-            if not seeding:
+            fresh = (r.get("posted") or "") >= (datetime.now(timezone.utc) - timedelta(days=7)).strftime("%Y-%m-%d")
+            if seeding and not first_run and not reseed and fresh and not twin:
+                jobs[jid]["seed"] = False  # new source, but published this week: still news
+                new.append(jobs[jid])
+            elif not seeding:
                 new.append(jobs[jid])
             elif not first_run and cycle == "Spring / Insight":
                 seeded_springs.append(jobs[jid])  # new source: its open springs are still news, sent once as a summary

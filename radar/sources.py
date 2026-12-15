@@ -392,6 +392,90 @@ def join(src):
     return out
 
 
+def bpce(src):
+    """BPCE group careers sites (recrutement.natixis.com, recrutement.bpce.fr…): WordPress JSON search, internships only.
+    source_id: site host. Flat body (their app's {"params": …} wrapper ignores filters and paging)."""
+    host = src["source_id"]
+    out, start, total = {}, 0, 1
+    while start < total and start < 900:
+        d = post_json(f"https://{host}/app/wp-json/bpce/v1/search/jobs",
+                      {"lang": "fr", "keyword": "", "external": False, "tax_contract": "stage", "from": start, "size": 100})["data"]
+        total, items = int(d.get("total") or 0), d.get("items") or []
+        if not items:
+            break
+        for j in items:
+            link = re.search(r"'url': '([^']+)'", str(j.get("link") or ""))
+            if not link:
+                continue
+            out[str(j.get("job_number") or j["post_id"])] = {
+                "key": str(j.get("job_number") or j["post_id"]), "title": _clean(htmllib.unescape(j["title"])),
+                "location": ", ".join(x for x in [j.get("localisation"), "France" if "france" in str(j.get("localisations")).lower() else ""] if x),
+                "url": urljoin(f"https://{host}/", link.group(1)), "posted": _date(j.get("date")),
+                "internship": True}
+        start += len(items)
+    return list(out.values())
+
+
+def _csod_req(corp, site, n):
+    page = get_text(f"https://{corp}.csod.com/ux/ats/careersite/{site}/home/requisition/{n}?c={corp}")
+    m = re.search(r'<script type="application/ld\+json">(.*?)</script>', page, re.S)
+    if not m:
+        return None  # closed or never used: the page is an empty shell
+    d = json.loads(m.group(1))
+    addr = ((d.get("jobLocation") or [{}])[0].get("Address") or {}) if isinstance(d.get("jobLocation"), list) else {}
+    country = (addr.get("addressCountry") or {}).get("Name", "") if isinstance(addr.get("addressCountry"), dict) else ""
+    where = ", ".join(x for x in [addr.get("addressLocality") or addr.get("AddressLocality"), country] if x)
+    title = _clean(htmllib.unescape(d.get("Title") or d.get("title") or ""))
+    city = re.search(r"\b(PARIS|LONDON|MUNICH|MILAN|MADRID|LUXEMBOURG|NEW YORK|FRANKFURT|SEOUL|SINGAPORE|SHANGHAI)\b", title)
+    return {"key": str(n), "title": title, "location": where or (city.group(1).title() if city else ""),
+            "url": f"https://{corp}.csod.com/ux/ats/careersite/{site}/home/requisition/{n}?c={corp}",
+            "posted": _date(d.get("DatePosted") or d.get("datePosted"))}
+
+
+def csod(src):
+    """Cornerstone OnDemand career site. Its search API needs a session token, but each posting has a public page
+    with JSON-LD, and requisition numbers are sequential: read from a floor up to 60 unused numbers past the last
+    open one. source_id: "corp|site|floor" (raise the floor from time to time)."""
+    corp, site, floor = (src["source_id"].split("|") + ["1", "1"])[:3]
+    out, n, top, gap = [], int(floor), int(floor), 0
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(6) as ex:
+        while gap < 60 and n < int(floor) + 2000:
+            batch = list(range(n, n + 6))
+            for k, r in zip(batch, ex.map(lambda k: _csod_req(corp, site, k), batch)):
+                if r:
+                    out.append(r)
+                    top = k
+            n += 6
+            gap = n - 1 - top
+    return out
+
+
+def altays(src):
+    """Altays recruiting sites (recrutement.altays-progiciels.com/<client>/fr/offres.html?page=N). source_id: client."""
+    base = f"https://recrutement.altays-progiciels.com/{src['source_id']}/fr/offres"
+    out = {}
+    for page_no in range(1, 41):
+        page = get_text(f"{base}.html?page={page_no}")
+        found = 0
+        for block in page.split('class="jobs__detail__title"')[1:]:
+            a = _A.search(block)
+            if not a:
+                continue
+            href, text = a.groups()
+            where = re.search(r'badges--color-2"[^>]*>\s*([^<]+?)\s*<', block.split("</li>")[0])
+            m = re.search(r'href="(/' + re.escape(src["source_id"]) + r'/fr/offres/([\w-]+)-(\d+)\.html)(\?[^"]*)?"', href)
+            if not m or m.group(3) in out:
+                continue
+            title = _clean(re.sub(r"<[^>]+>", " ", text)) or m.group(2).replace("-", " ")
+            out[m.group(3)] = {"key": m.group(3), "title": title[:200], "location": _clean(where.group(1)) if where else "", "posted": None,
+                               "url": "https://recrutement.altays-progiciels.com" + m.group(1)}
+            found += 1
+        if not found:
+            break
+    return list(out.values())
+
+
 # ---------------------------------------------------------------- Aggregators (one row = one search, many firms)
 # Each job carries its own "company". Searches are listed in searches.csv: source,query,location,label.
 def _ago(txt):
@@ -457,13 +541,21 @@ def jobteaser(src):
 _WTTJ = {}
 
 
-def _wttj_query(query, filters):
+def _wttj_query(query, filters, pages=5):
+    """All hits (newest first), 100 per page: one page alone silently missed older postings on busy searches."""
+    d = _wttj_page(query, filters, 0)
+    for p in range(1, min(d.get("nbPages") or 1, pages)):
+        d["hits"] += _wttj_page(query, filters, p)["hits"]
+    return d
+
+
+def _wttj_page(query, filters, page):
     if not _WTTJ:
         env = get_text("https://www.welcometothejungle.com/api/env")
         _WTTJ.update(re.findall(r'"(PUBLIC_ALGOLIA_APPLICATION_ID|PUBLIC_ALGOLIA_API_KEY_CLIENT)"\s*:\s*"([^"]+)"', env))
     app, key = _WTTJ["PUBLIC_ALGOLIA_APPLICATION_ID"], _WTTJ["PUBLIC_ALGOLIA_API_KEY_CLIENT"]
     return post_json(f"https://{app.lower()}-dsn.algolia.net/1/indexes/wttj_jobs_production_fr_published_at_desc/query",
-                     {"query": query, "hitsPerPage": 100, "filters": filters},
+                     {"query": query, "hitsPerPage": 100, "page": page, "filters": filters},
                      headers={"X-Algolia-Application-Id": app, "X-Algolia-API-Key": key,
                               "Origin": "https://www.welcometothejungle.com", "Referer": "https://www.welcometothejungle.com/"})
 
@@ -606,6 +698,6 @@ FETCHERS = {
     "workday": workday, "oracle": oracle, "greenhouse": greenhouse, "lever": lever, "ashby": ashby,
     "smartrecruiters": smartrecruiters, "recruitee": recruitee, "workable": workable, "pinpoint": pinpoint,
     "rss": rss, "teamtailor": rss, "goldman": goldman, "eightfold": eightfold, "beesite": beesite,
-    "oleeo": oleeo, "html": html_links, "watch": watch, "wttj_company": wttj_company, "avature": avature, "brassring": brassring, "wp_jobs": wp_jobs, "sf_xml": sf_xml, "join": join,
+    "oleeo": oleeo, "html": html_links, "watch": watch, "wttj_company": wttj_company, "avature": avature, "brassring": brassring, "wp_jobs": wp_jobs, "sf_xml": sf_xml, "join": join, "bpce": bpce, "csod": csod, "altays": altays,
     **AGGREGATORS,
 }

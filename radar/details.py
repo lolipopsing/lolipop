@@ -123,6 +123,8 @@ def analyze(text, title=""):
             grad.update(years)
     if grad:
         d["grad_years"] = sorted(grad)
+        if not re.search(r"(graduat\w*|class of|dipl[ôo]m\w*|expected to complete)[^.\n]{0,90}20[2-3]\d", t, I):
+            d["grad_soft"] = True  # only "stage de fin d'études" next to the start date, no explicit graduation year
 
     # Year of study
     years_of_study = []
@@ -216,8 +218,12 @@ def evaluate(job, profile):
             verdicts.append("ok")
         else:
             ys = d["grad_years"]
-            reasons.append(f"Réservé aux diplômés {ys[0]}" + (f"–{ys[-1]}" if len(ys) > 1 else ""))
-            verdicts.append("no")
+            if d.get("grad_soft"):  # French "stage de fin d'études": often open to gap-year (césure) students too
+                reasons.append("Stage de fin d'études : souvent ouvert aux césures, à vérifier")
+                verdicts.append("check")
+            else:
+                reasons.append(f"Réservé aux diplômés {ys[0]}" + (f"–{ys[-1]}" if len(ys) > 1 else ""))
+                verdicts.append("no")
 
     if not is_spring:
         avail_from, avail_to = profile.get("available_from", "2027-06"), profile.get("available_to", "2028-08")
